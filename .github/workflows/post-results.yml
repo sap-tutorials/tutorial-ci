@@ -13,18 +13,15 @@
 #
 # This workflow never touches PR merge-ability — notify only.
 
-# TODO(hardening): SHA-pin all actions (actions/checkout, actions/download-artifact,
-# actions/create-github-app-token, marocchino/sticky-pull-request-comment) —
-# separate hardening pass.
-
 name: Post Tutorial CI Results
 
 on:
   workflow_call:
-
-# GITHUB_TOKEN needs actions:read to download the workflow_run artifact and
-# contents:read to checkout tutorial-ci's (public) normaliser script.
-# Write access to the cross-repo PR comment comes from the App token (step 3).
+    inputs:
+      ci_ref:
+        description: Reviewed tutorial-ci commit; must match the caller uses revision
+        required: true
+        type: string
 permissions:
   actions: read
   contents: read
@@ -36,58 +33,58 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request'
 
     steps:
-      # ── 1. Download findings + pr-meta artifact from the triggering run ──────
+      # Validate and checkout trusted helpers before downloading untrusted findings.
+      - name: Validate central revision
+        env:
+          CI_REF: ${{ inputs.ci_ref }}
+        run: |
+          if [[ ! "$CI_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::ci_ref must be a full lowercase commit SHA"
+            exit 1
+          fi
+
+      # Checkout reviewed central code at the same revision as the reusable workflow.
+      - name: Checkout tutorial-ci scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: sap-tutorials/tutorial-ci
+          ref: ${{ inputs.ci_ref }}
+          sparse-checkout: |
+            scripts
+            config/notify-teams.json
+            package.json
+          sparse-checkout-cone-mode: false
+          path: _ci
+          persist-credentials: false
       - name: Download tutorial-ci-findings artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: tutorial-ci-findings
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: _findings
 
-      # ── 2. Parse pr-meta.json into step outputs (injection-safe heredoc form) ─
-      #    Shape (written by tutorial-pr-checks.yml step 9):
-      #      { pr_number, head_sha, base_sha, repo }
-      #    where repo = "owner/name".
-      #    owner     — used by create-github-app-token (derived, not hardcoded)
-      #    repo_name — bare name used by create-github-app-token `repositories:`
+      # Verify artifact metadata against the trusted caller and triggering run before minting the App token.
       - name: Read pr-meta.json
         id: meta
-        run: |
-          { echo "pr_number<<GHEOF"; jq -r '.pr_number'                pr-meta.json; echo "GHEOF"; } >> "$GITHUB_OUTPUT"
-          { echo "head_sha<<GHEOF";  jq -r '.head_sha'                 pr-meta.json; echo "GHEOF"; } >> "$GITHUB_OUTPUT"
-          { echo "repo<<GHEOF";      jq -r '.repo'                     pr-meta.json; echo "GHEOF"; } >> "$GITHUB_OUTPUT"
-          { echo "owner<<GHEOF";     jq -r '.repo | split("/") | first' pr-meta.json; echo "GHEOF"; } >> "$GITHUB_OUTPUT"
-          { echo "repo_name<<GHEOF"; jq -r '.repo | split("/") | last'  pr-meta.json; echo "GHEOF"; } >> "$GITHUB_OUTPUT"
+        run: |-
+          node _ci/scripts/post-comment.js --validate-only
+        env:
+          PR_META_PATH: _findings/pr-meta.json
+          EXPECTED_REPO: ${{ github.repository }}
+          EXPECTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
 
       # ── 3. Mint an App token scoped to the source content repo ───────────────
-      #    owner is derived from pr-meta.repo — not hardcoded — so this works
-      #    for any org whose content repos call this reusable workflow.
+      #    owner and repo are bound to the trusted caller repository.
       #    The token is scoped to the single content repo (minimal blast radius).
       - name: Create GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
         with:
           app-id: ${{ secrets.TUTORIALS_APP_ID }}
           private-key: ${{ secrets.TUTORIALS_APP_PRIVATE_KEY }}
           owner: ${{ steps.meta.outputs.owner }}
           repositories: ${{ steps.meta.outputs.repo_name }}
-
-      # ── 4. Sparse-checkout the normaliser script into a subdirectory ─────────
-      #    Uses path:_ci so artifact files in the workspace root are not
-      #    clobbered.  package.json is included so Node resolves the ESM
-      #    module type from tutorial-ci's package.json when we dynamic-import
-      #    normalize-findings.js.
-      - name: Checkout tutorial-ci scripts
-        uses: actions/checkout@v4
-        with:
-          repository: sap-tutorials/tutorial-ci
-          ref: v1
-          sparse-checkout: |
-            scripts/normalize-findings.js
-            config/notify-teams.json
-            package.json
-          sparse-checkout-cone-mode: false
-          path: _ci
 
       # ── 5. Error-severity gate + assigned-team lookup (fail-open) ────────────
       #    Only when a finding is ERROR severity do we look up the team(s)
@@ -117,7 +114,7 @@ jobs:
           REPO_NAME: ${{ steps.meta.outputs.repo_name }}
         run: |
           set -uo pipefail
-          has_error=$(jq -r 'if any(.[]; .severity == "error") then "true" else "false" end' findings.json)
+          has_error=$(jq -r 'if any(.[]; .severity == "error") then "true" else "false" end' _findings/findings.json)
           echo "has_error=$has_error"
           mentions=""
           if [ "$has_error" = "true" ]; then
@@ -166,24 +163,17 @@ jobs:
           (async () => {
             const fs = require('fs');
             const { renderComment } = await import('./_ci/scripts/normalize-findings.js');
-            const findings = JSON.parse(fs.readFileSync('findings.json', 'utf8'));
-            const meta    = JSON.parse(fs.readFileSync('pr-meta.json',   'utf8'));
+            const findings = JSON.parse(fs.readFileSync('_findings/findings.json', 'utf8'));
+            const meta    = JSON.parse(fs.readFileSync('_findings/pr-meta.json',   'utf8'));
             const mentions = (process.env.MENTIONS || '').trim().split(/\s+/).filter(Boolean);
             fs.writeFileSync('comment.md', renderComment(findings, { sha: meta.head_sha, mentions }));
           })().catch(e => { console.error(e); process.exit(1); });
           NODESCRIPT
-
-      # ── 7. Post or update the sticky comment on the source PR ────────────────
-      #    marocchino/sticky-pull-request-comment rewrites the single comment
-      #    keyed on `header: tutorial-ci` — repeated pushes update rather than
-      #    accumulate duplicates.
-      #    `repo` + `number` target the content repo's PR (not tutorial-ci).
-      #    `token` is the App token with write access to that repo.
-      - name: Post sticky comment
-        uses: marocchino/sticky-pull-request-comment@v2
-        with:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          header: tutorial-ci
-          number: ${{ steps.meta.outputs.pr_number }}
-          repo: ${{ steps.meta.outputs.repo_name }}
-          path: comment.md
+      - name: Post or update PR comment
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_META_PATH: _findings/pr-meta.json
+          EXPECTED_REPO: ${{ github.repository }}
+          EXPECTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          COMMENT_PATH: comment.md
+        run: node _ci/scripts/post-comment.js

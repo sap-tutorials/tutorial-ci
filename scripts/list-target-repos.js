@@ -75,13 +75,14 @@ export function isContentTarget(repoName) {
 
 /**
  * Run `gh api` safely with execFileSync (no shell, args as array).
- * Returns stdout string or null on error.
+ * Returns stdout string or null on HTTP 404; other API errors abort discovery.
  */
 function ghApi(endpoint, extraArgs = []) {
   try {
     return execFileSync("gh", ["api", endpoint, ...extraArgs], { encoding: "utf8" });
-  } catch {
-    return null;
+  } catch (error) {
+    if (/HTTP 404/.test(error.stderr ?? "")) return null;
+    throw new Error("GitHub repository discovery failed: " + endpoint);
   }
 }
 
