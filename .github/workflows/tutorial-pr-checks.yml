@@ -2,7 +2,7 @@
 #   uses: sap-tutorials/tutorial-ci/.github/workflows/tutorial-pr-checks.yml@<full SHA>
 #   with: { ci_ref: <same full SHA> }
 #
-# Runs notify-only PR content checks (markdownlint, cspell, gitleaks, lychee) over
+# Runs notify-only PR content checks (markdownlint, cspell, gitleaks, owned link checks) over
 # changed markdown, emits inline annotations, and uploads a normalised
 # findings artifact for the trusted post-results.yml comment poster.
 # Notify-only EXCEPT structural errors (checker/rules/structure.js: no
@@ -62,11 +62,15 @@ jobs:
       #    changed-all.txt  — every changed path (drives folder-scoped gitleaks;
       #                       a secret can live in a non-.md file in the folder)
       - name: Compute changed files
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- '*.md' \
+          git diff --name-only "origin/$BASE_REF...HEAD" -- '*.md' \
             > changed.txt 2>/dev/null || true
-          git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+          git diff --name-only "origin/$BASE_REF...HEAD" \
             > changed-all.txt 2>/dev/null || true
+          git diff --name-only -z "origin/$BASE_REF...HEAD" -- '*.md' \
+            > changed-links.bin 2>/dev/null || true
           echo "Changed markdown files:"
           cat changed.txt || echo "(none)"
           echo "All changed files:"
@@ -131,7 +135,7 @@ jobs:
         continue-on-error: true
         run: |
           npm install --global cspell @cspell/cspell-json-reporter 2>/dev/null
-          # Single invocation (space-separated list, like lychee) so the JSON
+          # Single invocation (space-separated list) so the JSON
           # reporter emits exactly one JSON object to stdout — xargs batching
           # would concatenate multiple objects into invalid JSON.
           FILES=$(tr '\n' ' ' < changed.txt)
@@ -210,43 +214,16 @@ jobs:
             fs.writeFileSync('gl.json', JSON.stringify(out));
           "
 
-      # ── 7. lychee link check → ly.json (changed files only) ─────────────────
-      #    Uses lycheeverse/lychee-action@v2 so lychee is always available.
-      #    Changed files are passed via a step output (space-separated).
-      #    Output is transformed to the {fail_map} shape normalize-findings.js reads.
-      - name: Prepare lychee file list
-        id: lychee-files
-        if: steps.md-changed.outputs.has_md == 'true'
-        run: echo "files=$(tr '\n' ' ' < changed.txt)" >> "$GITHUB_OUTPUT"
-
-      - name: Run lychee link check
+      # Owned link checker: bounded HTTP requests, no external Action or executable.
+      - name: Check tutorial links
+        id: links
         if: steps.md-changed.outputs.has_md == 'true'
         continue-on-error: true
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
-        with:
-          args: --config _ci/config/lychee.toml --format json --output ly-raw.json ${{ steps.lychee-files.outputs.files }}
+        env:
+          CHANGED_FILES_PATH: changed-links.bin
+          LINK_REPORT_PATH: ly.json
+        run: node _ci/scripts/check-links.js
 
-      - name: Normalize lychee output to fail_map shape
-        if: steps.md-changed.outputs.has_md == 'true'
-        continue-on-error: true
-        run: |
-          node -e "
-            const fs = require('fs');
-            let raw = {};
-            try { raw = JSON.parse(fs.readFileSync('ly-raw.json', 'utf8')); } catch {}
-            const failMap = raw.fail_map ?? {};
-            for (const entries of Object.values(failMap)) {
-              for (const e of entries) {
-                if (typeof e.status !== 'string')
-                  e.status = typeof e.status === 'object'
-                    ? (e.status.text ?? JSON.stringify(e.status))
-                    : String(e.status);
-              }
-            }
-            fs.writeFileSync('ly.json', JSON.stringify({ fail_map: failMap }));
-          " || echo '{}' > ly.json
-
-      # ── 7b. Capture changed-file list as step output for composite action ────
       - name: Set changed-markdown output
         id: changed-md-list
         if: steps.md-changed.outputs.has_md == 'true'
@@ -272,6 +249,8 @@ jobs:
       - name: Normalize findings
         if: always()
         continue-on-error: true
+        env:
+          LINK_REPORT_READY: ${{ steps.links.outcome == 'success' }}
         run: |
           node _ci/scripts/normalize-findings.js ml.json gl.json ly.json content.json sp.json > findings.json
 

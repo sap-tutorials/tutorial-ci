@@ -1,8 +1,12 @@
 import { test, expect } from "vitest";
 import { parse } from "yaml";
-import { assertSha, pinWorkflow, referenceErrors, renderCallerTemplate } from "../scripts/workflow-pins.js";
+import { assertSha, pinWorkflow, referenceErrors, externalActionErrors, renderCallerTemplate } from "../scripts/workflow-pins.js";
 const sha = "a".repeat(40), labelSha = "b".repeat(40);
 const options = { ciRef: sha, tutorialActionsRef: labelSha, actions: { "actions/checkout@v4": "c".repeat(40) } };
+test('owned-workflow guard rejects external wrappers even when their commits are pinned', () => {
+  expect(externalActionErrors('jobs:\n  x:\n    steps:\n      - uses: lycheeverse/lychee-action@' + sha + '\n')).toHaveLength(1);
+  expect(externalActionErrors('jobs:\n  x:\n    steps:\n      - uses: actions/checkout@' + sha + '\n      - uses: ./_ci/checker\n')).toEqual([]);
+});
 
 test.each(["v1", "main", "abcdef0", "$" + "{{ github.sha }}", "A".repeat(40), "a".repeat(39)])("rejects nonliteral revision %s", value => {
   expect(() => assertSha(value)).toThrow(/commit SHA/);

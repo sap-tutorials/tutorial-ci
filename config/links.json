@@ -1,0 +1,16 @@
+{
+  "maxRetries": 2,
+  "timeoutMs": 20000,
+  "acceptedStatuses": [200, 206, 429],
+  "exclude": [
+    "^https?://localhost",
+    "^https?://.*\\.cfapps\\.",
+    "^https?://api\\.sap\\.com"
+  ],
+  "concurrency": 8,
+  "maxUrls": 200,
+  "maxDurationMs": 180000,
+  "maxRedirects": 5,
+  "maxFiles": 200,
+  "maxTotalBytes": 5242880
+}

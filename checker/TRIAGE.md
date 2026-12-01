@@ -2,7 +2,7 @@
 
 **Source repo:** `sap-tutorials/tutorial-checker` (`test-tool/src/checkers/` + `analyze/`)
 **Contract source of truth:** plan §"Current contract" block (parsers: `scripts/parsers/{frontmatter,rules,options,types,os-classifier}.ts` in `tutorials-ims`)
-**Decision guidance:** link/spell → DROP (Plan 1 lychee/markdownlint); metadata/tags → UPDATE to current required-field set; validations/syntax → UPDATE to `[VALIDATE_N]`/`###` contract; ACCORDION-era → DROP (parser does not honor `ACCORDION-BEGIN`/`ACCORDION-END`).
+**Decision guidance:** link/spell → DROP (Plan 1 owned link checker/markdownlint); metadata/tags → UPDATE to current required-field set; validations/syntax → UPDATE to `[VALIDATE_N]`/`###` contract; ACCORDION-era → DROP (parser does not honor `ACCORDION-BEGIN`/`ACCORDION-END`).
 
 ---
 
@@ -13,9 +13,9 @@
 | **SPELL CHECKER** | | | | |
 | `spell-checker`: word spelling errors in body text | No | DROP | — | Covered by Plan 1 off-the-shelf spell tooling (cspell/aspell via markdownlint or standalone). No network/dict needed here. |
 | **LINK CHECKER** | | | | |
-| `link-checker`: HTTP reachability of external URLs | No | DROP | — | Covered by Plan 1 lychee. This checker is structure/contract only — no network. |
-| `link-checker`: remote image content-type check | No | DROP | — | Covered by Plan 1 lychee. |
-| `metadata-checker`: author_profile URL HTTP validity | No | DROP | — | Covered by Plan 1 lychee. Presence of the field is a separate NEW rule below. |
+| `link-checker`: HTTP reachability of external URLs | No | DROP | — | Covered by Plan 1 owned link checker. This checker is structure/contract only — no network. |
+| `link-checker`: remote image content-type check | No | DROP | — | The owned link checker validates reachability, not image content type. |
+| `metadata-checker`: author_profile URL HTTP validity | No | DROP | — | Covered by Plan 1 owned link checker. Presence of the field is a separate NEW rule below. |
 | **CONTENT CHECKER — typography/style** | | | | |
 | `content-checker`: empty alt-text `[](...)` | No | DROP | — | Covered by markdownlint (MD045, MD042). |
 | `content-checker`: short alt-text for images (< 3 chars) | No | DROP | — | Covered by markdownlint. |
@@ -28,9 +28,9 @@
 | `content-checker`: local image existence on disk | No | DROP | — | Requires filesystem access; images are now stored in S3/HANA object store, not alongside the markdown. |
 | `content-checker`: local image size > 1 MB | No | DROP | — | Same filesystem dependency; irrelevant to PR content check. |
 | `content-checker`: image alt-text equals filename | No | DROP | — | Covered by markdownlint MD045 + style guidance; not a parser contract item. |
-| `content-checker`: tutorial cross-reference link exists | No | DROP | — | Requires network or full tutorial index; covered by Plan 1 lychee. |
-| `content-checker`: tutorial link with `.html` suffix | No | DROP | — | Covered by Plan 1 lychee URL checks. |
-| `content-checker`: local file link (should be GitHub raw URL) | No | DROP | — | Covered by Plan 1 lychee. |
+| `content-checker`: tutorial cross-reference link exists | No | DROP | — | Requires network or full tutorial index; covered by Plan 1 owned link checker. |
+| `content-checker`: tutorial link with `.html` suffix | No | DROP | — | Covered by Plan 1 owned link checker URL checks. |
+| `content-checker`: local file link (should be GitHub raw URL) | No | DROP | — | Covered by Plan 1 owned link checker. |
 | **CONTENT CHECKER — structural (AEM v2 / parserV2)** | | | | |
 | `content-checker` (v2): `## You will learn` must be exactly H2 | Partially | UPDATE | `body-missing-you-will-learn` | Current contract still requires `## You will learn` as an H2 bullet list. Rule is rewritten for the `[VALIDATE_N]`/`###` pipeline (not accordion-based). |
 | `content-checker` (v2): `## Details` section banned | No | DROP | — | AEM parserV2 specific; not a current parser contract constraint. |
@@ -87,7 +87,7 @@ These rules implement contract items that the legacy tool never checked.
 |---|---|---|---|
 | `time` field required in frontmatter | `frontmatter-missing-field` (field: time) | `warning` | `time` (number) is required. Pipeline coerces strings but absence means card shows no estimated time. |
 | `author_name` field required in frontmatter | `frontmatter-missing-field` (field: author_name) | `warning` | Required per current parser contract; legacy checker had no `author_name` check. |
-| `author_profile` field required in frontmatter | `frontmatter-missing-field` (field: author_profile) | `warning` | Required per current parser contract; legacy only checked URL validity via HTTP (now lychee), not presence. |
+| `author_profile` field required in frontmatter | `frontmatter-missing-field` (field: author_profile) | `warning` | Required per current parser contract; legacy only checked URL validity via HTTP (now owned link checker), not presence. |
 | `time` is a string without extractable digits → pipeline silently drops time value | `frontmatter-time-not-numeric` | `warning` | Pipeline coerces `"30 mins"` → `30` (OK) but drops `"soon"` silently (card shows no time). Warn so authors fix the source. |
 | Git merge conflict markers (`<<<<<<<`/`=======`/`>>>>>>>`) in file | `frontmatter-merge-marker` | `warning` | Sanitizer strips these, but the source tutorial is then malformed. Surface so authors resolve before merge. |
 | YAML 1.1 boolean coercion: `yes/no/on/off` in string-typed frontmatter fields | `frontmatter-yaml11-boolean` | `warning` | Hugo reads frontmatter as YAML 1.1. Bare `yes/no/on/off` coerce to booleans silently (e.g. `primary_tag: no` → `false`). Warn per the `hugo-frontmatter-yaml-11` gotcha. |
