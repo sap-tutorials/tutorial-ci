@@ -15,7 +15,7 @@ rebuild silently skips.
 - **Markdown lint** (markdownlint-cli2)
 - **Spelling** (cspell, notice-only — uses a committed SAP-terminology dictionary in
   `config/sap-dictionary.txt`)
-- **Links** (lychee, warn-only)
+- **Links** (owned Node.js checker; advisory notices)
 - **Secrets** (gitleaks, with SAP-specific patterns)
 - **SAP content rules** (frontmatter/step/validation contract — added by the
   content-checker in `checker/`)
@@ -55,8 +55,8 @@ the hard way during the first pilot — change any and the pipeline silently deg
    `TUTORIALS_APP_PRIVATE_KEY`, org secrets, visibility *all*) must have
    **`contents`, `pull_requests`, `issues`, and `workflows` write**. The comment
    poster and `rollout.yml` mint tokens from it.
-3. **Org Actions policy** must allow the reviewed revisions of `actions/*`,
-   `lycheeverse/lychee-action`, and the first-party reusable workflows/local checker.
+3. **Org Actions policy** must allow the reviewed revisions of `actions/*`
+   and the first-party reusable workflows/local checker.
    Runtime policy configuration is separate from the SAP approval records tracked below.
 
 Nearly everything is **notify-only**: findings are `warning`/`notice` annotations
@@ -72,7 +72,7 @@ status check in branch protection — otherwise it shows as a loud red X.
 - `.github/workflows/tutorial-pr-checks.yml` — reusable check workflow (`workflow_call`)
 - `.github/workflows/post-results.yml` — trusted `workflow_run` comment poster (GitHub App token)
 - `.github/workflows/rollout.yml` — installs/updates the caller across content repos
-- `config/` — shared markdownlint / cspell / gitleaks / lychee configs
+- `config/` — shared markdownlint / cspell / gitleaks / link-check configs
 - `scripts/` — findings normalizer, blocking gate, repo enumeration
 - `checker/` — SAP content checker (composite action)
 - `caller-template/` — the two caller files (checks + comment) synced into each repo
@@ -98,4 +98,6 @@ The comment poster uses the native GitHub API helper `scripts/post-comment.js`, 
 
 This is a tooling repository and must not contain a tutorial-content publish notifier. The accidental `notify-tutorials-ims.yml` is removed; the platform notify installer must exclude tutorial-ci.
 
-Approval records or documented policy exemptions for maintained first-party workflows, tutorial-actions, repository-dispatch, and Lychee remain tracked in [tutorial-ci#15](https://github.com/sap-tutorials/tutorial-ci/issues/15). SHA pinning and successful tests do not establish SAP approval. The retired sticky-comment wrapper requires no new use approval for this release.
+Maintained shared workflows use owned code and pinned GitHub platform Actions. The guard rejects external marketplace Action wrappers. The org owner accepted first-party sap-tutorials dependencies; the remaining wrapper-removal rollout is tracked in [tutorial-ci#15](https://github.com/sap-tutorials/tutorial-ci/issues/15).
+
+The link checker in `scripts/check-links.js` uses Node built-ins and downloads no executable. It reads changed Markdown directly, checks Markdown/HTML destinations and local files, and produces the existing advisory `ly.json` report shape. `config/links.json` retains the former exclusions, two retries, 20-second request timeout, and accepted 200/206/429 statuses. Requests use no workflow credentials, bind connections to validated public DNS addresses, validate redirects, and discard response bodies. Local targets stay inside the checkout. Configured file/URL/concurrency/runtime limits report incomplete work; private URLs, credentials, placeholders, unsupported schemes, and site routes are skipped. URL fragments are not validated.

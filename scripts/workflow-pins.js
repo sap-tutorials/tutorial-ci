@@ -61,6 +61,20 @@ export function referenceErrors(source) {
   });
   return errors;
 }
+/** Maintained shared workflows use owned code and the GitHub platform's pinned Actions. */
+export function externalActionErrors(source) {
+  const document = parseDocument(source);
+  if (document.errors.length) return [];
+  const errors = [];
+  objects(document.toJS(), (object, path) => {
+    const value = object?.uses;
+    if (typeof value !== 'string' || LOCAL.test(value)) return;
+    if (!['actions', 'sap-tutorials'].includes(value.split('/')[0].toLowerCase())) {
+      errors.push(path.join('.') + '.uses must use owned code or a GitHub platform Action: ' + value);
+    }
+  });
+  return errors;
+}
 
 /** Update real uses fields only; preserve caller triggers, permissions, secrets and inputs. */
 export function pinWorkflow(source, { ciRef, tutorialActionsRef, actions }) {

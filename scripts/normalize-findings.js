@@ -38,14 +38,14 @@ export function normalizeFindings({ markdownlint = [], gitleaks = [], lychee = {
     });
   }
 
-  // lychee JSON output: { fail_map: { "file.md": [{ url, status }] } }
+  // Link report (compatible with legacy Lychee): { fail_map: { file: [{ url, status, line? }] } }
   const failMap = lychee?.fail_map ?? {};
   for (const [file, failures] of Object.entries(failMap)) {
     for (const failure of failures) {
       findings.push({
         category: "links",
         file,
-        line: 0,
+        line: failure.line ?? 0,
         severity: "notice",
         rule: "broken-link",
         message: `${failure.url} — ${failure.status}`,
@@ -241,7 +241,7 @@ if (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 
   const markdownlint = readJson(mlPath) ?? [];
   const gitleaks = readJson(glPath) ?? [];
-  const lycheeRaw = readJson(lyPath) ?? {};
+  const lycheeRaw = process.env.LINK_REPORT_READY === 'false' ? {} : (readJson(lyPath) ?? {});
   const content = readJson(contentPath) ?? [];
   const cspell = readJson(spPath) ?? [];
 

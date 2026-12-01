@@ -56,6 +56,9 @@ export async function validateCentralRelease(ciRef, api) {
           throw new Error("Central release lacks the immutable ci_ref contract: " + path);
         }
         const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job.steps ?? []);
+        if (steps.some(step => step.run?.includes('node _ci/scripts/check-links.js'))) {
+          files.push('scripts/check-links.js', 'config/links.json');
+        }
         if (!steps.some(step => step.with?.repository === CI_REPOSITORY && step.with.ref === "$" + "{{ inputs.ci_ref }}" && step.with.path === "_ci" && step["continue-on-error"] !== true)) {
           throw new Error("Central release lacks a required immutable helper checkout: " + path);
         }

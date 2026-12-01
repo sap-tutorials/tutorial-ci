@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { referenceErrors, renderCallerTemplate } from "./workflow-pins.js";
+import { referenceErrors, externalActionErrors, renderCallerTemplate } from "./workflow-pins.js";
 
 export function checkWorkflowPins(root) {
   const files = readdirSync(join(root, ".github/workflows")).filter(name => /\.ya?ml$/.test(name)).map(name => ".github/workflows/" + name);
@@ -12,7 +12,7 @@ export function checkWorkflowPins(root) {
     try {
       let source = readFileSync(join(root, file), "utf8");
       if (templates.includes(file)) source = renderCallerTemplate(source, "a".repeat(40));
-      errors.push(...referenceErrors(source).map(error => file + ": " + error));
+      errors.push(...[...referenceErrors(source), ...externalActionErrors(source)].map(error => file + ": " + error));
     } catch (error) { errors.push(file + ": " + error.message); }
   }
   return { files: [...files, ...templates], errors };
