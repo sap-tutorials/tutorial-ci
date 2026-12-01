@@ -28,6 +28,7 @@
     "vitest": "4.1.11"
   },
   "dependencies": {
-    "gray-matter": "4.0.3"
+    "gray-matter": "4.0.3",
+    "yaml": "2.9.0"
   }
 }

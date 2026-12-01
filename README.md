@@ -4,7 +4,7 @@ Central, org-maintained **PR content checks** for SAP tutorial repos in the
 `sap-tutorials` org. Replaces the legacy CircleCI `tutorial-checker` orb.
 
 Checks are **notify-only** — they surface issues as inline PR annotations and a
-sticky summary comment, and never block a merge — **with one exception**:
+single summary comment, and never block a merge — **with one exception**:
 **structural errors** that make a tutorial unpublishable (no YAML frontmatter,
 or a file that parses to **0 steps**) fail the check so authors fix them at PR
 time instead of merging a tutorial the publish pipeline rejects and a full
@@ -22,45 +22,24 @@ rebuild silently skips.
 
 ## Adopting it in a repo
 
-Each content repo installs **two** ~10-line caller workflows (both pinned to the
-moving `@v1` tag, so central updates propagate with no per-repo edits):
+Callers are rendered from `caller-template/*.yml.template` with a reviewed full commit SHA. The renderer writes that SHA both in the reusable workflow reference and its required `ci_ref` input. Checks, configuration, scripts, and the local checker therefore use the same reviewed release.
 
-`.github/workflows/tutorial-pr-checks.yml` (runs the checks on the PR):
+Do not copy the template placeholders directly into a content repository. Set `CI_REF` to the reviewed tutorial-ci commit and use the rollout planner:
 
-```yaml
-name: Tutorial PR Checks
-on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-jobs:
-  checks:
-    uses: sap-tutorials/tutorial-ci/.github/workflows/tutorial-pr-checks.yml@v1
-    permissions:
-      contents: read
-    secrets: inherit
+```bash
+node scripts/rollout-workflow-pins.js --ci-ref "$CI_REF" --only sap-tutorials/example
+node scripts/rollout-workflow-pins.js --ci-ref "$CI_REF" --only sap-tutorials/example --apply
 ```
 
-`.github/workflows/tutorial-pr-comment.yml` (posts the sticky comment; the
-`workflow_run` split keeps fork PRs fork-safe):
+The default is a read-only plan. `--apply` opens feature-branch PRs; it never commits directly to a default branch or merges a PR. Existing events, permissions, inherited secrets, custom inputs, file modes, and unrelated files are retained. Each repository update is an atomic Git tree/commit, followed by file-scope and byte verification. API errors abort rather than appearing as missing files.
 
-```yaml
-name: Tutorial PR Comment
-on:
-  workflow_run:
-    workflows: ["Tutorial PR Checks"]
-    types: [completed]
-jobs:
-  comment:
-    uses: sap-tutorials/tutorial-ci/.github/workflows/post-results.yml@v1
-    permissions:
-      actions: read
-      contents: read
-    secrets: inherit
-```
+Before consumer planning or writes, the tool verifies the central SHA resolves to a commit containing both immutable `ci_ref` workflow contracts and their required helpers. Old releases and annotated tag objects are rejected.
 
-New repos inherit both from the tutorial templates; existing repos receive them
-via the `rollout.yml` fan-out (auto-detects repos containing a `tutorials/`
-directory; tooling/templates excluded).
+Use `--repos-file` with an explicit JSON array of full repository names for a reviewed target list, including repository templates or label-only repositories. `--install-callers` explicitly adds missing checks/comment callers; ordinary hardening only updates existing files. The rollout also pins existing labeling and other supported Action references from `config/workflow-pins.json`.
+
+The manual `rollout.yml` workflow defaults to dry-run. Scheduled runs only report drift. It uses its own workflow SHA unless an operator supplies a reviewed `ci_ref`. It performs pin-only PR updates and no CircleCI removal. Tooling repositories are excluded from content adoption.
+
+Legacy `@v1` callers retain their old behavior until their migration PR is merged; this hardening does not move that tag. New releases propagate through reviewed SHA update PRs. Reusable workflow GitHub context belongs to the caller, so helpers must never derive their revision from the caller repository SHA or PR artifact data: [GitHub reusable workflow reference](https://docs.github.com/en/actions/reference/reusable-workflows-reference).
 
 ## Setup prerequisites (one-time, org/host)
 
@@ -76,10 +55,9 @@ the hard way during the first pilot — change any and the pipeline silently deg
    `TUTORIALS_APP_PRIVATE_KEY`, org secrets, visibility *all*) must have
    **`contents`, `pull_requests`, `issues`, and `workflows` write**. The comment
    poster and `rollout.yml` mint tokens from it.
-3. **Org Actions policy** must allow third-party marketplace actions
-   (`allowed_actions: all`, or allowlist `actions/*`, `lycheeverse/lychee-action`,
-   `DavidAnson/markdownlint-cli2-action`, `marocchino/sticky-pull-request-comment`,
-   `gitleaks`).
+3. **Org Actions policy** must allow the reviewed revisions of `actions/*`,
+   `lycheeverse/lychee-action`, and the first-party reusable workflows/local checker.
+   Runtime policy configuration is separate from the SAP approval records tracked below.
 
 Nearly everything is **notify-only**: findings are `warning`/`notice` annotations
 plus a sticky comment. The **only** blocking findings are the two structural
@@ -102,3 +80,22 @@ status check in branch protection — otherwise it shows as a loud red X.
 ## Licensing
 
 Copyright 2026 SAP SE or an SAP affiliate company and tutorial-ci contributors. Please see our [LICENSE](LICENSE) for copyright and license information. Detailed information including third-party components and their licensing/copyright information is available [via the REUSE tool](https://api.reuse.software/info/github.com/sap-tutorials/tutorial-ci).
+
+## Workflow integrity and maintenance
+
+The Workflow integrity job runs the YAML pin guard and repository tests. The guard covers executable workflows, the checker composite Action, and rendered caller templates. It rejects remote tags/branches, mismatched workflow/helper revisions, and unresolved template tokens. Local Actions and digest-pinned Docker references are supported.
+
+Dependabot proposes weekly GitHub Actions updates. Review the upstream version and commit, then synchronize `config/workflow-pins.json` with the executable workflow/composite Action pins in the same PR. The manifest also pins legacy checkout/stale references in consumer repositories. Run:
+
+```bash
+node scripts/check-workflow-pins.js
+npx vitest run test/workflow-pins.test.js test/rollout-workflow-pins.test.js test/post-comment.test.js checker/test/body.test.js test/list-target-repos.test.js
+```
+
+After merging a reviewed central release, generate a dry-run plan at its full SHA, inspect every target and file change, open the rollout PRs, and verify the deployed default-branch files after review/merge. Repository templates need explicit inclusion because content discovery excludes them.
+
+The comment poster uses the native GitHub API helper `scripts/post-comment.js`, retaining the tutorial-ci comment marker and migrating older sticky Action bot comments. It validates artifact repository/PR/revision metadata against the trusted caller and triggering run before minting a repository-scoped token. Downloaded findings are isolated under `_findings/` from trusted code under `_ci/`; stale runs do not overwrite newer PR results. No extra caller write permissions are introduced.
+
+This is a tooling repository and must not contain a tutorial-content publish notifier. The accidental `notify-tutorials-ims.yml` is removed; the platform notify installer must exclude tutorial-ci.
+
+Approval records or documented policy exemptions for maintained first-party workflows, tutorial-actions, repository-dispatch, and Lychee remain tracked in [tutorial-ci#15](https://github.com/sap-tutorials/tutorial-ci/issues/15). SHA pinning and successful tests do not establish SAP approval. The retired sticky-comment wrapper requires no new use approval for this release.

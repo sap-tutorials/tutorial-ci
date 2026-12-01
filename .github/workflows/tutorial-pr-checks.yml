@@ -1,5 +1,6 @@
 # Reusable workflow — called by per-repo callers via:
-#   uses: sap-tutorials/tutorial-ci/.github/workflows/tutorial-pr-checks.yml@v1
+#   uses: sap-tutorials/tutorial-ci/.github/workflows/tutorial-pr-checks.yml@<full SHA>
+#   with: { ci_ref: <same full SHA> }
 #
 # Runs notify-only PR content checks (markdownlint, cspell, gitleaks, lychee) over
 # changed markdown, emits inline annotations, and uploads a normalised
@@ -13,7 +14,11 @@ name: Tutorial PR Checks
 
 on:
   workflow_call:
-
+    inputs:
+      ci_ref:
+        description: Reviewed tutorial-ci commit; must match the caller uses revision
+        required: true
+        type: string
 permissions:
   contents: read
 
@@ -23,25 +28,34 @@ jobs:
 
     steps:
       # ── 1. Checkout with full history so the diff base is reachable ────────
+      - name: Validate central revision
+        env:
+          CI_REF: ${{ inputs.ci_ref }}
+        run: |
+          if [[ ! "$CI_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::ci_ref must be a full lowercase commit SHA"
+            exit 1
+          fi
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      # ── 1b. Sparse-checkout tutorial-ci config + scripts into _ci/ ───────────
-      #    Uses path:_ci so the consumer repo at workspace root is untouched.
-      #    ref:v1 pins to the stable release tag — same repo that hosts this file.
+      # Checkout reviewed central code at the same revision as the reusable workflow.
       - name: Checkout tutorial-ci config + scripts
-        continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: sap-tutorials/tutorial-ci
-          ref: v1
+          ref: ${{ inputs.ci_ref }}
           sparse-checkout: |
             config
             scripts
+            checker
+            package.json
+            package-lock.json
           sparse-checkout-cone-mode: false
           path: _ci
+          persist-credentials: false
 
       # ── 2. Compute list of changed files ───────────────────────────────────
       #    changed.txt      — changed *.md only (drives the markdown-aware linters)
@@ -71,7 +85,7 @@ jobs:
 
       # ── 4. Node.js for markdownlint-cli2, normaliser + annotation scripts ───
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
 
@@ -208,7 +222,7 @@ jobs:
       - name: Run lychee link check
         if: steps.md-changed.outputs.has_md == 'true'
         continue-on-error: true
-        uses: lycheeverse/lychee-action@v2
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
         with:
           args: --config _ci/config/lychee.toml --format json --output ly-raw.json ${{ steps.lychee-files.outputs.files }}
 
@@ -246,7 +260,7 @@ jobs:
       # ── 7c. Content checker → content.json (changed files only) ──────────────
       - name: Run content checker
         if: steps.md-changed.outputs.has_md == 'true'
-        uses: sap-tutorials/tutorial-ci/checker@v1
+        uses: ./_ci/checker
         with:
           files: ${{ steps.changed-md-list.outputs.files }}
           output: content.json
@@ -283,7 +297,7 @@ jobs:
       # ── 10. Upload artifact consumed by post-results.yml ──────────────────
       - name: Upload tutorial-ci-findings artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tutorial-ci-findings
           path: |

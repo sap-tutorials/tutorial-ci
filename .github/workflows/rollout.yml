@@ -1,220 +1,61 @@
-name: Rollout — Install PR Checks Callers
-
+name: Rollout reviewed workflow pins
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run — report targets only, do not open PRs"
+        description: Report pin changes without opening PRs
         type: boolean
         default: true
       only:
-        description: "CSV allowlist of repo names to process (leave empty for all targets)"
-        required: false
+        description: CSV repository allowlist
+        type: string
         default: ""
+      ci_ref:
+        description: Reviewed tutorial-ci commit SHA (defaults to this workflow revision)
+        type: string
+        default: ""
+      install_callers:
+        description: Install missing callers in selected content repositories
+        type: boolean
+        default: false
   schedule:
     - cron: "17 6 * * 1"
-
 permissions:
   contents: read
-
 jobs:
   rollout:
-    name: Fan-out rollout
+    if: github.repository == 'sap-tutorials/tutorial-ci'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout tutorial-ci
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          node-version: "22"
-
-      - name: Mint GitHub App token
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Validate reviewed revision
+        env:
+          CI_REF: ${{ inputs.ci_ref || github.sha }}
+        run: node --input-type=module -e 'import { assertSha } from "./scripts/workflow-pins.js"; assertSha(process.env.CI_REF)'
+      - name: Mint scoped GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
         with:
           app-id: ${{ secrets.TUTORIALS_APP_ID }}
           private-key: ${{ secrets.TUTORIALS_APP_PRIVATE_KEY }}
           owner: sap-tutorials
-
-      - name: Enumerate target repos
+      - name: Plan or open pin-only PRs
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          node scripts/list-target-repos.js --dry-run 2>&1 | tee /tmp/targets-log.txt
-          node scripts/list-target-repos.js > /tmp/targets.json
-
-      - name: Report targets (scheduled/dry-run)
-        if: ${{ github.event_name == 'schedule' || inputs.dry_run == true }}
-        run: |
-          echo "## Rollout dry-run summary" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Tutorial content repos (have a \`tutorials/\` directory; tooling/templates excluded):" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          node -e "
-            const repos = JSON.parse(require('fs').readFileSync('/tmp/targets.json','utf8'));
-            repos.forEach(r => console.log('- ' + r));
-            console.log('\n**Total:** ' + repos.length + ' repo(s)');
-          " >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Open rollout PRs
-        if: ${{ github.event_name != 'schedule' && inputs.dry_run != true }}
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CI_REF: ${{ inputs.ci_ref || github.sha }}
           ONLY: ${{ inputs.only }}
+          APPLY: ${{ github.event_name != 'schedule' && inputs.dry_run == false }}
+          INSTALL: ${{ inputs.install_callers }}
         run: |
-          # Must be `export`ed so the `node -e` child process sees them via process.env
-          # (ONLY is provided via the env: block above; these are computed at runtime).
-          export BRANCH="ci/adopt-tutorial-pr-checks"
-
-          export CHECKS_CONTENT=$(base64 -w0 caller-template/tutorial-pr-checks.yml)
-          export COMMENT_CONTENT=$(base64 -w0 caller-template/tutorial-pr-comment.yml)
-
-          node -e "
-            const fs = require('fs');
-            const { execFileSync } = require('child_process');
-
-            const repos = JSON.parse(fs.readFileSync('/tmp/targets.json', 'utf8'));
-            const only = process.env.ONLY ? process.env.ONLY.split(',').map(s => s.trim()).filter(Boolean) : [];
-
-            const checksContent = process.env.CHECKS_CONTENT;
-            const commentContent = process.env.COMMENT_CONTENT;
-            const branch = process.env.BRANCH;
-
-            let opened = 0;
-            let skipped = 0;
-
-            for (const repo of repos) {
-              const repoName = repo.replace('sap-tutorials/', '');
-              if (only.length > 0 && !only.includes(repoName) && !only.includes(repo)) {
-                console.log('Skipping (not in allowlist): ' + repo);
-                continue;
-              }
-
-              // Idempotency: check if both callers already exist and are identical
-              let checksExists = false;
-              let commentExists = false;
-              try {
-                const existingChecks = execFileSync('gh', ['api', 'repos/' + repo + '/contents/.github/workflows/tutorial-pr-checks.yml', '--jq', '.content'], { encoding: 'utf8' }).trim().replace(/\\s/g, '');
-                if (existingChecks === checksContent) checksExists = true;
-              } catch {}
-              try {
-                const existingComment = execFileSync('gh', ['api', 'repos/' + repo + '/contents/.github/workflows/tutorial-pr-comment.yml', '--jq', '.content'], { encoding: 'utf8' }).trim().replace(/\\s/g, '');
-                if (existingComment === commentContent) commentExists = true;
-              } catch {}
-
-              if (checksExists && commentExists) {
-                console.log('Skipping (both callers already present and identical): ' + repo);
-                skipped++;
-                continue;
-              }
-
-              console.log('Processing: ' + repo);
-
-              // Create the rollout branch from the repo default branch
-              let defaultBranch = 'main';
-              try {
-                defaultBranch = execFileSync('gh', ['api', 'repos/' + repo, '--jq', '.default_branch'], { encoding: 'utf8' }).trim();
-              } catch {}
-
-              // Get default branch SHA
-              let sha = '';
-              try {
-                sha = execFileSync('gh', ['api', 'repos/' + repo + '/git/ref/heads/' + defaultBranch, '--jq', '.object.sha'], { encoding: 'utf8' }).trim().replace(/\"/g, '');
-              } catch {
-                console.error('Failed to get SHA for ' + repo + ', skipping.');
-                continue;
-              }
-
-              // Create branch (ignore error if already exists)
-              try {
-                execFileSync('gh', ['api', '-X', 'POST', 'repos/' + repo + '/git/refs',
-                  '-f', 'ref=refs/heads/' + branch,
-                  '-f', 'sha=' + sha
-                ], { encoding: 'utf8' });
-              } catch {}
-
-              // Upsert caller file helper
-              const upsertFile = (filePath, content, message) => {
-                let existingSha = '';
-                try {
-                  existingSha = execFileSync('gh', ['api', 'repos/' + repo + '/contents/' + filePath + '?ref=' + branch, '--jq', '.sha'], { encoding: 'utf8' }).trim();
-                } catch {}
-                const args = ['api', '-X', 'PUT', 'repos/' + repo + '/contents/' + filePath,
-                  '-f', 'message=' + message,
-                  '-f', 'content=' + content,
-                  '-f', 'branch=' + branch
-                ];
-                if (existingSha) args.push('-f', 'sha=' + existingSha);
-                try {
-                  execFileSync('gh', args, { encoding: 'utf8' });
-                } catch (e) {
-                  console.error('Failed to upsert ' + filePath + ' on ' + repo + ': ' + e.message);
-                }
-              };
-
-              upsertFile('.github/workflows/tutorial-pr-checks.yml', checksContent,
-                'ci: add Tutorial PR Checks caller (central checks)');
-              upsertFile('.github/workflows/tutorial-pr-comment.yml', commentContent,
-                'ci: add Tutorial PR Comment caller (sticky comment)');
-
-              // Remove ALL files under .circleci/ by enumerating the directory
-              let circleciFiles = [];
-              try {
-                const listing = execFileSync('gh', ['api', 'repos/' + repo + '/contents/.circleci?ref=' + branch], { encoding: 'utf8' });
-                circleciFiles = JSON.parse(listing);
-                if (!Array.isArray(circleciFiles)) circleciFiles = [];
-              } catch {
-                // 404 = directory does not exist — nothing to remove
-                circleciFiles = [];
-              }
-              for (const entry of circleciFiles) {
-                if (entry.type !== 'file') continue;
-                try {
-                  execFileSync('gh', ['api', '-X', 'DELETE', 'repos/' + repo + '/contents/' + entry.path,
-                    '-f', 'message=ci: remove CircleCI config (migrated to GitHub Actions)',
-                    '-f', 'sha=' + entry.sha,
-                    '-f', 'branch=' + branch
-                  ], { encoding: 'utf8' });
-                  console.log('Deleted ' + entry.path + ' on ' + repo);
-                } catch (e) {
-                  console.error('Failed to delete ' + entry.path + ' on ' + repo + ': ' + e.message);
-                }
-              }
-
-              // Open PR (ignore error if PR already exists)
-              try {
-                const prResult = execFileSync('gh', ['pr', 'create',
-                  '--repo', repo,
-                  '--head', branch,
-                  '--base', defaultBranch,
-                  '--title', 'ci: adopt central Tutorial PR Checks, remove CircleCI',
-                  '--body', [
-                    '## Summary',
-                    '',
-                    'This PR installs the central org-maintained PR content checks:',
-                    '',
-                    '- Adds `.github/workflows/tutorial-pr-checks.yml` — runs markdownlint, link check, gitleaks on PRs (notify-only, never blocks merge)',
-                    '- Adds `.github/workflows/tutorial-pr-comment.yml` — posts sticky PR comment via the SAP Tutorials GitHub App',
-                    '- Removes all files under `.circleci/` — CircleCI is replaced by the central GitHub Actions pipeline',
-                    '',
-                    'Both callers delegate to `sap-tutorials/tutorial-ci` at `@v1`. Central non-breaking changes propagate with no per-repo edits.',
-                    '',
-                    '_Generated by the rollout workflow in `sap-tutorials/tutorial-ci`._'
-                  ].join('\\n')
-                ], { encoding: 'utf8' });
-                console.log('Opened PR on ' + repo + ': ' + prResult.trim());
-                opened++;
-              } catch (e) {
-                if (e.message.includes('already exists')) {
-                  console.log('PR already exists on ' + repo + ', skipping.');
-                  skipped++;
-                } else {
-                  console.error('Failed to open PR on ' + repo + ': ' + e.message);
-                }
-              }
-            }
-
-            console.log('\\nDone. Opened: ' + opened + ', Skipped: ' + skipped);
-          " CHECKS_CONTENT="$CHECKS_CONTENT" COMMENT_CONTENT="$COMMENT_CONTENT" BRANCH="$BRANCH"
+          args=(--ci-ref "$CI_REF")
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ "$INSTALL" = "true" ]; then args+=(--install-callers); fi
+          if [ "$APPLY" = "true" ]; then args+=(--apply); fi
+          node scripts/rollout-workflow-pins.js "${args[@]}"
