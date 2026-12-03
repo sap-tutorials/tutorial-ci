@@ -15,7 +15,7 @@ export function isTargetRepo(circleCiConfigText) {
 }
 
 /**
- * Tooling / template / infra repos that are NOT tutorial content and must never
+ * Tooling / template / infra and retired repos that must never
  * receive the PR-checks callers via rollout (templates are seeded separately).
  */
 export const EXCLUDED_REPOS = new Set([
@@ -28,6 +28,8 @@ export const EXCLUDED_REPOS = new Set([
   "tutorial-repo-Contribution-template",
   ".github",
   "sapcommunity",
+  "btp-onboarding",
+  "btp-onboarding-Contribution",
 ]);
 
 /**
