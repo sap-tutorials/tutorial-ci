@@ -76,6 +76,16 @@ export function isContentTarget(repoName) {
 }
 
 /**
+ * True iff a GitHub org repo metadata object represents a writable rollout candidate
+ * (neither archived nor disabled).
+ * @param {{ full_name?: string, archived?: boolean, disabled?: boolean } | null | undefined} repo
+ * @returns {boolean}
+ */
+export function isWritableRepo(repo) {
+  return Boolean(repo?.full_name) && !repo.archived && !repo.disabled;
+}
+
+/**
  * Run `gh api` safely with execFileSync (no shell, args as array).
  * Returns stdout string or null on HTTP 404; other API errors abort discovery.
  */
@@ -88,34 +98,44 @@ function ghApi(endpoint, extraArgs = []) {
   }
 }
 
+function fetchOrgReposPage(page) {
+  const result = ghApi(
+    `orgs/sap-tutorials/repos?per_page=100&page=${page}&type=all`,
+    ["--jq", "[.[] | {full_name, archived, disabled}]"]
+  );
+  if (!result) return [];
+  return JSON.parse(result);
+}
+
 /**
- * Enumerate all repos in the sap-tutorials org that reference the tutorial-checker orb.
- * Uses `gh api` for pagination and fetches each .circleci/config.yml via the GitHub API.
- * @param {{ dryRun?: boolean, only?: string[] }} options
+ * Enumerate writable tutorial content repos in the sap-tutorials org.
+ * Skips archived and disabled repositories so rollout planning does not abort on retired repos.
+ * @param {{ dryRun?: boolean, only?: string[], fetchPage?: (page: number) => Array<{ full_name?: string, archived?: boolean, disabled?: boolean }>, isContent?: (repoName: string) => boolean }} options
  * @returns {Promise<string[]>} list of repo full names
  */
-export async function listTargetRepos({ dryRun = false, only = [] } = {}) {
+export async function listTargetRepos({
+  dryRun = false,
+  only = [],
+  fetchPage = fetchOrgReposPage,
+  isContent = isContentTarget,
+} = {}) {
   const targets = [];
   let page = 1;
 
   while (true) {
-    const result = ghApi(
-      `orgs/sap-tutorials/repos?per_page=100&page=${page}&type=all`,
-      ["--jq", ".[].full_name"]
-    );
-    if (!result) break;
+    const repos = fetchPage(page);
+    if (!Array.isArray(repos) || repos.length === 0) break;
 
-    const repos = result.trim().split("\n").filter(Boolean);
-    if (repos.length === 0) break;
-
-    for (const repo of repos) {
+    for (const entry of repos) {
+      if (!isWritableRepo(entry)) continue;
+      const repo = entry.full_name;
       const repoName = repo.replace("sap-tutorials/", "");
       if (only.length > 0 && !only.includes(repoName) && !only.includes(repo)) continue;
 
       // Target = tutorial content repo: has a `tutorials/` dir OR references the
       // tutorial-checker orb (union), excluding tooling/templates. CircleCI alone
       // is not relied on (being removed), but still counts a repo in.
-      if (isContentTarget(repoName)) {
+      if (isContent(repoName)) {
         targets.push(repo);
       }
     }
