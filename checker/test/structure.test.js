@@ -88,3 +88,10 @@ test("CRLF-terminated v2 ### steps are counted (no false zero-steps)", () => {
   const md = (FM_V2 + "# T\n### Step 1\nx\n### Step 2\ny\n").replace(/\n/g, "\r\n");
   expect(rules(md)).not.toContain("structure-zero-steps");
 });
+
+// ── non-tutorial repo & AI agent docs never trip the blocking gate ──────────
+test("AGENTS.md and .claude/skills/*/SKILL.md produce no blocking structural findings", () => {
+  expect(runChecks("# AGENTS\nNo frontmatter here\n", "AGENTS.md", structureRules)).toEqual([]);
+  expect(runChecks("---\nname: skill\n---\n### Section\n", ".claude/skills/sap-tutorial-author/SKILL.md", structureRules)).toEqual([]);
+  expect(runChecks("# README\n", "README.md", structureRules)).toEqual([]);
+});
