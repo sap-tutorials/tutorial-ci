@@ -1,5 +1,6 @@
 import matter from "gray-matter";
 import { allRules } from "./rules/index.js";
+import { isNonTutorialMetaFile } from "./rules/paths.js";
 
 /**
  * parseContext(markdown, filename) → ctx
@@ -60,6 +61,9 @@ export function parseContext(markdown, filename) {
  * fail open on a null/empty taxonomy.
  */
 export function runChecks(markdown, filename, rules = allRules, options = {}) {
+  if (isNonTutorialMetaFile(filename)) {
+    return [];
+  }
   const ctx = parseContext(markdown, filename);
   ctx.taxonomy = options.taxonomy ?? null;
   const findings = [];
