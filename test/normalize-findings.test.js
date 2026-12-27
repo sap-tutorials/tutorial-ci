@@ -3,6 +3,8 @@ import {
   normalizeFindings,
   renderAnnotations,
   renderComment,
+  escapeMarkdown,
+  sanitizeFinding,
   hasErrorFinding,
   hasBlockingFinding,
   buildTeamMentions,
@@ -91,6 +93,74 @@ describe("renderComment", () => {
     const base = [{ category: "secrets", file: "b.md", line: 5, severity: "warning", rule: "x", message: "y" }];
     expect(renderComment(base, { sha: "s" })).not.toContain("@");
     expect(renderComment(base, { sha: "s", mentions: [] })).not.toContain("@");
+  });
+
+  test("neutralizes untrusted HTML, phishing links, autolinks, @mentions, code breakouts, and table pipes (F-08)", () => {
+    const malicious = [
+      {
+        category: "markdown\n<script>alert(1)</script>",
+        file: "tutorials/x/x.md` — [Approve PR](https://evil.example/sso) | @sap-tutorials/admins",
+        line: "1` | <img src=x onerror=alert(1)>",
+        severity: "warning",
+        rule: "MD001 | <a href='https://evil.example'>rule</a> [r](javascript:alert(1))",
+        message:
+          "@org/admins <script>alert(1)</script> <!-- fake --> [Approve PR](https://evil.example/login) [x](javascript:alert(1)) https://phish.example/auth www.evil.example | col1 | col2 |\n|---|---|\n| cell | val |",
+      },
+    ];
+    const sanitized = sanitizeFinding(malicious[0]);
+    expect(sanitized.line).toBe(0);
+    for (const field of [sanitized.category, sanitized.file, sanitized.rule, sanitized.message]) {
+      expect(field).not.toContain("<script>");
+      expect(field).not.toContain("<a ");
+      expect(field).not.toContain("<!--");
+      expect(field).not.toContain("](");
+      expect(field).not.toContain("@");
+      expect(field).not.toContain("|");
+      expect(field).not.toContain("`");
+      expect(field).not.toContain("\n");
+      expect(field).not.toMatch(/\bhttps?:\/\//i);
+      expect(field).not.toMatch(/\bjavascript:/i);
+      expect(field).not.toMatch(/\bwww\./i);
+    }
+
+    const comment = renderComment(malicious, {
+      sha: "abc123\n[Injected](https://evil.example)",
+      mentions: ["@sap-tutorials/authors", "@evil/team [x](https://evil.example)"],
+    });
+    expect(comment).toContain("<!-- tutorial-ci-findings -->");
+    expect(comment).toContain("@sap-tutorials/authors");
+    expect(comment).not.toContain("@org/admins");
+    expect(comment).not.toContain("@sap-tutorials/admins");
+    expect(comment).not.toContain("@evil/team");
+    expect(comment).not.toContain("<script>");
+    expect(comment).not.toContain("<img");
+    expect(comment).not.toContain("](");
+    expect(comment).not.toContain("|");
+    expect(comment).not.toMatch(/\bhttps?:\/\//i);
+    expect(comment).not.toMatch(/\bjavascript:/i);
+    expect(comment).not.toMatch(/\bwww\./i);
+  });
+
+  test("clamps excessively long untrusted messages and escapes workflow command delimiters", () => {
+    const longMsg = escapeMarkdown("A".repeat(1000), 100);
+    expect(longMsg.length).toBeLessThanOrEqual(101);
+    expect(longMsg.endsWith("…")).toBe(true);
+
+    const ann = renderAnnotations([
+      {
+        category: "markdown,evil:prop",
+        file: "a.md,line=99\n::error::injected",
+        line: "NaN",
+        severity: "warning",
+        rule: "R1\r\n::add-matcher::bad",
+        message: "line1\n::error::spoofed%25",
+      },
+    ]);
+    expect(ann.split("\n")).toHaveLength(1);
+    expect(ann).not.toContain("\n::error::");
+    expect(ann).toContain("%0A");
+    expect(ann).toContain("%2C");
+    expect(ann).toContain("%3A");
   });
 });
 

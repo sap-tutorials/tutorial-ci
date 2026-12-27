@@ -26,6 +26,8 @@ jobs:
   rollout:
     if: github.repository == 'sap-tutorials/tutorial-ci'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +48,9 @@ jobs:
           app-id: ${{ secrets.TUTORIALS_APP_ID }}
           private-key: ${{ secrets.TUTORIALS_APP_PRIVATE_KEY }}
           owner: sap-tutorials
+          permission-contents: ${{ (github.event_name != 'schedule' && inputs.dry_run == false) && 'write' || 'read' }}
+          permission-pull-requests: ${{ (github.event_name != 'schedule' && inputs.dry_run == false) && 'write' || '' }}
+          permission-workflows: ${{ (github.event_name != 'schedule' && inputs.dry_run == false) && 'write' || '' }}
       - name: Plan or open pin-only PRs
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}

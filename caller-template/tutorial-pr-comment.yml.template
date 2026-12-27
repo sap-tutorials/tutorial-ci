@@ -3,6 +3,7 @@ on:
   workflow_run:
     workflows: [ "Tutorial PR Checks" ]
     types: [ completed ]
+permissions: {}
 jobs:
   comment:
     uses: sap-tutorials/tutorial-ci/.github/workflows/post-results.yml@__TUTORIAL_CI_SHA__ # reviewed release
