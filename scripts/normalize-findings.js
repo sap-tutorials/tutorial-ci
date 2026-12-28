@@ -76,16 +76,34 @@ export function normalizeFindings({ markdownlint = [], gitleaks = [], lychee = {
   return findings;
 }
 
+function escapeAnnotationValue(value, isProperty = false) {
+  let s = String(value ?? "")
+    .replace(/%/g, "%25")
+    .replace(/\r/g, "%0D")
+    .replace(/\n/g, "%0A");
+  if (isProperty) {
+    s = s.replace(/:/g, "%3A").replace(/,/g, "%2C");
+  }
+  return s;
+}
+
 /**
  * Render GitHub Actions workflow commands for each finding.
  * @param {Finding[]} findings
  * @returns {string}
  */
 export function renderAnnotations(findings) {
+  if (!Array.isArray(findings)) return "";
   return findings
     .map((f) => {
       const level = f.severity === "notice" ? "notice" : f.severity === "error" ? "error" : "warning";
-      return `::${level} file=${f.file},line=${f.line},title=${f.category}/${f.rule}::${f.message}`;
+      const file = escapeAnnotationValue(f.file, true);
+      const numLine = Number(f.line);
+      const line = Number.isFinite(numLine) && numLine >= 0 ? Math.trunc(numLine) : 0;
+      const category = escapeAnnotationValue(f.category, true);
+      const rule = escapeAnnotationValue(f.rule, true);
+      const message = escapeAnnotationValue(f.message, false);
+      return `::${level} file=${file},line=${line},title=${category}/${rule}::${message}`;
     })
     .join("\n");
 }
@@ -167,15 +185,20 @@ export function matchesAllowlist(slug, allowlist) {
  * @param {string[]} [allowlist=[]]          glob patterns; empty → mention none
  * @returns {string[]}
  */
+const SAFE_SLUG_TOKEN_RE = /^[A-Za-z0-9_.-]+$/;
+const SAFE_CATEGORY_RE = /^[A-Za-z0-9-]+$/;
+const SAFE_PATH_RE = /^[A-Za-z0-9._/-]+$/;
+const SAFE_MENTION_RE = /^@[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
 export function buildTeamMentions(teams, org, allowlist = []) {
-  if (!Array.isArray(teams) || !org) return [];
+  if (!Array.isArray(teams) || typeof org !== "string" || !SAFE_SLUG_TOKEN_RE.test(org)) return [];
   // Empty/missing allowlist → mention NO teams (fail-safe; see config/notify-teams.json).
   if (!Array.isArray(allowlist) || allowlist.length === 0) return [];
   const seen = new Set();
   const mentions = [];
   for (const team of teams) {
     const slug = team && typeof team.slug === "string" ? team.slug.trim() : "";
-    if (!slug || seen.has(slug)) continue;
+    if (!slug || !SAFE_SLUG_TOKEN_RE.test(slug) || seen.has(slug)) continue;
     if (!matchesAllowlist(slug, allowlist)) continue;
     seen.add(slug);
     mentions.push(`@${org}/${slug}`);
@@ -184,40 +207,105 @@ export function buildTeamMentions(teams, org, allowlist = []) {
 }
 
 /**
+ * Escape/neutralize untrusted fork-PR markdown, HTML, links, autolinks,
+ * @mentions, code-span delimiters, and table pipes before rendering under the
+ * sap-tutorials-builder GitHub App identity.
+ * @param {unknown} value
+ * @param {number} [maxLen=500]
+ * @returns {string}
+ */
+export function escapeMarkdown(value, maxLen = 500) {
+  if (value === null || value === undefined) return "";
+  let s = String(value)
+    .replace(/\r\n|\r|\n|\t/g, " ")
+    .replace(/[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]/g, "")
+    .trim();
+  if (s.length > maxLen) {
+    s = s.slice(0, maxLen) + "…";
+  }
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/@/g, "&#64;")
+    .replace(/`/g, "&#96;")
+    .replace(/\|/g, "&#124;")
+    .replace(/\[/g, "&#91;")
+    .replace(/\]/g, "&#93;")
+    .replace(/\(/g, "&#40;")
+    .replace(/\)/g, "&#41;")
+    .replace(/\b(https?|ftp|javascript|data|vbscript):/gi, "$1&#58;")
+    .replace(/\bwww\./gi, "www&#46;");
+}
+
+/**
+ * Sanitize untrusted finding fields (category, file, line, severity, rule, message)
+ * before rendering into a PR summary comment.
+ * @param {Partial<Finding>} finding
+ */
+export function sanitizeFinding(finding) {
+  const rawCat = typeof finding?.category === "string" ? finding.category.trim() : "";
+  const category = SAFE_CATEGORY_RE.test(rawCat)
+    ? rawCat.slice(0, 64)
+    : escapeMarkdown(rawCat || "other", 64) || "other";
+  const rawFile = typeof finding?.file === "string" ? finding.file.trim() : "";
+  const file = escapeMarkdown(rawFile, 200);
+  const plainFile =
+    rawFile.length > 0 && rawFile.length <= 200 && SAFE_PATH_RE.test(rawFile) && !/\bwww\./i.test(rawFile)
+      ? rawFile
+      : null;
+  const numLine = Number(finding?.line);
+  const line = Number.isFinite(numLine) && numLine >= 0 ? Math.trunc(numLine) : 0;
+  const severity = finding?.severity === "error" || finding?.severity === "notice" ? finding.severity : "warning";
+  const rule = escapeMarkdown(finding?.rule ?? "", 120);
+  const message = escapeMarkdown(finding?.message ?? "", 500);
+  return { category, file, plainFile, line, severity, rule, message };
+}
+
+/**
  * Render a sticky PR comment in markdown.
  * @param {Finding[]} findings
- * @param {{ sha: string, mentions?: string[] }} opts
+ * @param {{ sha?: string, mentions?: string[] }} [opts]
  *   mentions — optional `@org/team` strings appended to ping the assigned
  *   team(s). Only supply these when an ERROR-severity finding is present;
  *   an empty/omitted list renders no mention (silent for warnings/notices).
  * @returns {string}
  */
-export function renderComment(findings, { sha, mentions = [] } = {}) {
+export function renderComment(findings, { sha = "", mentions = [] } = {}) {
+  const safeFindings = Array.isArray(findings) ? findings : [];
+  const safeSha = escapeMarkdown(sha, 64);
+  const safeMentions = Array.isArray(mentions)
+    ? mentions.filter((m) => typeof m === "string" && SAFE_MENTION_RE.test(m))
+    : [];
   const marker = "<!-- tutorial-ci-findings -->";
-  const footer = hasBlockingFinding(findings)
-    ? `_Checked ${sha} • ❌ structural errors block this PR check; other findings are notify-only_`
-    : `_Checked ${sha} • notify-only, does not block merge_`;
+  const footer = hasBlockingFinding(safeFindings)
+    ? `_Checked ${safeSha} • ❌ structural errors block this PR check; other findings are notify-only_`
+    : `_Checked ${safeSha} • notify-only, does not block merge_`;
   const mentionLine =
-    Array.isArray(mentions) && mentions.length > 0
-      ? `\n\n⚠️ ${mentions.join(" ")} — error-severity issues were found in this PR; please review.`
+    safeMentions.length > 0
+      ? `\n\n⚠️ ${safeMentions.join(" ")} — error-severity issues were found in this PR; please review.`
       : "";
 
-  if (findings.length === 0) {
+  if (safeFindings.length === 0) {
     return `${marker}\n✅ No issues found\n\n${footer}`;
   }
 
-  // Group by category
-  const groups = {};
-  for (const f of findings) {
-    if (!groups[f.category]) groups[f.category] = [];
-    groups[f.category].push(f);
+  // Group sanitized findings by category
+  const groups = new Map();
+  for (const raw of safeFindings) {
+    const f = sanitizeFinding(raw);
+    if (!groups.has(f.category)) groups.set(f.category, []);
+    groups.get(f.category).push(f);
   }
 
-  const sections = Object.entries(groups)
+  const sections = Array.from(groups.entries())
     .map(([cat, items]) => {
       const heading = `### ${cat.charAt(0).toUpperCase() + cat.slice(1)} (${items.length})`;
       const bullets = items
-        .map((f) => `- \`${f.file}:${f.line}\` — ${f.message}`)
+        .map((f) => {
+          const loc = f.plainFile ? `\`${f.plainFile}:${f.line}\`` : `<code>${f.file}:${f.line}</code>`;
+          return `- ${loc} — ${f.message}`;
+        })
         .join("\n");
       return `${heading}\n${bullets}`;
     })
